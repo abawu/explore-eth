@@ -27,6 +27,8 @@ type StreamEvent = {
   done?: boolean;
 };
 
+type GuideMode = "api" | "free";
+
 const SUGGESTIONS = [
   {
     title: "Five hours near Bole",
@@ -47,6 +49,7 @@ const SUGGESTIONS = [
 ];
 
 const TRUST_POINTS = ["Local-first guidance", "Culture-aware answers", "Practical trip planning"];
+const FREE_MVP_MODEL_URL = "https://text.pollinations.ai";
 
 export default function ChatPage() {
   const { theme, setTheme } = useTheme();
@@ -57,6 +60,7 @@ export default function ChatPage() {
   const [convId, setConvId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [guideMode, setGuideMode] = useState<GuideMode>("api");
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -70,7 +74,6 @@ export default function ChatPage() {
   useEffect(() => {
     const initConversation = async () => {
       setIsBooting(true);
-      setError(null);
       const storedId = localStorage.getItem("ethexplore_web_conv_id");
 
       if (storedId) {
@@ -79,6 +82,7 @@ export default function ChatPage() {
           if (res.ok) {
             const data = await res.json();
             setConvId(parseInt(storedId, 10));
+            setGuideMode("api");
             if (data.messages) {
               setMessages(
                 data.messages.map((m: any) => ({
@@ -122,11 +126,20 @@ export default function ChatPage() {
       const data = await res.json();
       setConvId(data.id);
       localStorage.setItem("ethexplore_web_conv_id", String(data.id));
+      setGuideMode("api");
       setError(null);
     } catch (e) {
       console.error("Failed to create conversation", e);
-      setError("We could not start your travel guide session. Please check the API connection.");
+      createLocalConversation();
     }
+  };
+
+  const createLocalConversation = () => {
+    const localId = Date.now();
+    setConvId(localId);
+    setGuideMode("free");
+    setError(null);
+    localStorage.setItem("ethexplore_web_conv_id", String(localId));
   };
 
   const clearChat = async () => {
@@ -186,6 +199,16 @@ export default function ChatPage() {
     abortRef.current = controller;
 
     try {
+      if (guideMode === "free") {
+        const fallbackText = await generateFreeMvpAnswer(trimmed, messages, controller.signal);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, content: fallbackText } : m,
+          ),
+        );
+        return;
+      }
+
       const res = await fetch(`/api/openai/conversations/${convId}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -232,19 +255,32 @@ export default function ChatPage() {
       }
     } catch (e) {
       if ((e as DOMException).name === "AbortError") return;
-      console.error("Failed to send message", e);
-      setError("The guide lost connection while answering. Please try again.");
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantMsgId && !m.content
-            ? {
-                ...m,
-                content:
-                  "I could not reach the guide service right now. Please try again in a moment.",
-              }
-            : m,
-        ),
-      );
+      console.warn("Primary guide API failed, switching to free MVP mode", e);
+      setGuideMode("free");
+
+      try {
+        const fallbackText = await generateFreeMvpAnswer(trimmed, messages, controller.signal);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, content: fallbackText } : m,
+          ),
+        );
+      } catch (fallbackError) {
+        if ((fallbackError as DOMException).name === "AbortError") return;
+        console.error("Free MVP guide failed", fallbackError);
+        setError("The free MVP guide is busy right now. Please try again in a moment.");
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId && !m.content
+              ? {
+                  ...m,
+                  content:
+                    "I could not reach the guide service right now. Please try again in a moment.",
+                }
+              : m,
+          ),
+        );
+      }
     } finally {
       setIsStreaming(false);
       abortRef.current = null;
@@ -358,6 +394,12 @@ export default function ChatPage() {
                       Connecting
                     </div>
                   )}
+                  {!isBooting && guideMode === "free" && (
+                    <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-1.5 text-sm text-muted-foreground">
+                      <Sparkles className="h-4 w-4" />
+                      Free MVP mode
+                    </div>
+                  )}
                 </div>
 
                 {error && <ErrorNotice message={error} />}
@@ -397,7 +439,14 @@ export default function ChatPage() {
           <section className="flex flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-lg">
             <div className="border-b border-border bg-card/95 px-5 py-4 md:px-7">
               <p className="text-sm font-semibold uppercase tracking-[0.18em] text-primary">Live Guide</p>
-              <h2 className="font-serif text-3xl font-bold">Your Ethiopia conversation</h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-serif text-3xl font-bold">Your Ethiopia conversation</h2>
+                {guideMode === "free" && (
+                  <span className="rounded-md bg-muted px-3 py-1.5 text-sm text-muted-foreground">
+                    Free MVP mode
+                  </span>
+                )}
+              </div>
               {error && <ErrorNotice message={error} compact />}
             </div>
 
@@ -465,6 +514,43 @@ export default function ChatPage() {
       </main>
     </div>
   );
+}
+
+async function generateFreeMvpAnswer(
+  userPrompt: string,
+  previousMessages: Message[],
+  signal: AbortSignal,
+) {
+  const recentContext = previousMessages
+    .slice(-6)
+    .map((message) => `${message.role === "user" ? "Traveler" : "Guide"}: ${message.content}`)
+    .join("\n");
+
+  const prompt = [
+    "You are Eth Explore, a warm, practical Ethiopia travel and culture guide.",
+    "Answer with specific, useful guidance for travelers. Be respectful of Ethiopian culture.",
+    "If the question depends on current prices, opening hours, safety, or dates, tell the user to verify before going.",
+    "Keep answers concise but helpful.",
+    recentContext ? `Recent conversation:\n${recentContext}` : "",
+    `Traveler question: ${userPrompt}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const res = await fetch(`${FREE_MVP_MODEL_URL}/${encodeURIComponent(prompt)}`, {
+    signal,
+  });
+
+  if (!res.ok) {
+    throw new Error("Free MVP guide request failed.");
+  }
+
+  const text = (await res.text()).trim();
+  if (!text) {
+    throw new Error("Free MVP guide returned an empty answer.");
+  }
+
+  return text;
 }
 
 function ErrorNotice({ message, compact = false }: { message: string; compact?: boolean }) {
