@@ -22,29 +22,28 @@ type Message = {
   content: string;
 };
 
-type StreamEvent = {
-  content?: string;
-  done?: boolean;
-};
-
-type GuideMode = "api" | "free";
+type GuideMode = "huggingface" | "free";
 
 const SUGGESTIONS = [
   {
     title: "Five hours near Bole",
-    prompt: "What should I do near Bole Airport if I have 5 hours?",
+    prompt:
+      "I have 5 hours near Bole Airport. Build a realistic mini-itinerary with transport tips, food, and what to avoid.",
   },
   {
     title: "Coffee ceremony",
-    prompt: "Explain the Ethiopian coffee ceremony and how to experience it respectfully.",
+    prompt:
+      "Explain the Ethiopian coffee ceremony, what each step means, and how a visitor can take part respectfully.",
   },
   {
     title: "Addis food trail",
-    prompt: "Create a one-day Addis Ababa food itinerary with local dishes to try.",
+    prompt:
+      "Create a one-day Addis Ababa food itinerary with dishes to try, neighborhoods to consider, and etiquette tips.",
   },
   {
     title: "Lalibela context",
-    prompt: "Give me the history of the Lalibela churches in a travel-friendly way.",
+    prompt:
+      "Give me the history of the Lalibela churches, then suggest how to plan a meaningful first visit.",
   },
 ];
 
@@ -57,13 +56,44 @@ export default function ChatPage() {
   const [inputValue, setInputValue] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [isBooting, setIsBooting] = useState(true);
-  const [convId, setConvId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [guideMode, setGuideMode] = useState<GuideMode>("api");
+  const [guideMode, setGuideMode] = useState<GuideMode>("huggingface");
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const storedMessages = localStorage.getItem("ethexplore_web_messages");
+    const storedMode = localStorage.getItem("ethexplore_web_guide_mode");
+
+    if (storedMode === "free" || storedMode === "huggingface") {
+      setGuideMode(storedMode);
+    }
+
+    if (storedMessages) {
+      try {
+        const parsed = JSON.parse(storedMessages) as Message[];
+        setMessages(
+          parsed.filter(
+            (m) =>
+              typeof m.id === "string" &&
+              (m.role === "user" || m.role === "assistant") &&
+              typeof m.content === "string",
+          ),
+        );
+      } catch (e) {
+        console.error("Failed to load saved conversation", e);
+        localStorage.removeItem("ethexplore_web_messages");
+      }
+    }
+
+    setIsBooting(false);
+
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -72,77 +102,14 @@ export default function ChatPage() {
   }, [messages, isStreaming]);
 
   useEffect(() => {
-    const initConversation = async () => {
-      setIsBooting(true);
-      const storedId = localStorage.getItem("ethexplore_web_conv_id");
+    localStorage.setItem("ethexplore_web_messages", JSON.stringify(messages));
+  }, [messages]);
 
-      if (storedId) {
-        try {
-          const res = await fetch(`/api/openai/conversations/${storedId}`);
-          if (res.ok) {
-            const data = await res.json();
-            setConvId(parseInt(storedId, 10));
-            setGuideMode("api");
-            if (data.messages) {
-              setMessages(
-                data.messages.map((m: any) => ({
-                  id: String(m.id),
-                  role: m.role === "user" ? "user" : "assistant",
-                  content: m.content,
-                })),
-              );
-            }
-            setIsBooting(false);
-            return;
-          }
-        } catch (e) {
-          console.error("Failed to load existing conversation", e);
-        }
-      }
+  useEffect(() => {
+    localStorage.setItem("ethexplore_web_guide_mode", guideMode);
+  }, [guideMode]);
 
-      await createConversation();
-      setIsBooting(false);
-    };
-
-    initConversation();
-
-    return () => {
-      abortRef.current?.abort();
-    };
-  }, []);
-
-  const createConversation = async () => {
-    try {
-      const res = await fetch(`/api/openai/conversations`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "Eth Explore Session" }),
-      });
-
-      if (!res.ok) {
-        throw new Error("Could not create a conversation.");
-      }
-
-      const data = await res.json();
-      setConvId(data.id);
-      localStorage.setItem("ethexplore_web_conv_id", String(data.id));
-      setGuideMode("api");
-      setError(null);
-    } catch (e) {
-      console.error("Failed to create conversation", e);
-      createLocalConversation();
-    }
-  };
-
-  const createLocalConversation = () => {
-    const localId = Date.now();
-    setConvId(localId);
-    setGuideMode("free");
-    setError(null);
-    localStorage.setItem("ethexplore_web_conv_id", String(localId));
-  };
-
-  const clearChat = async () => {
+  const clearChat = () => {
     if (!confirmClear && messages.length > 0) {
       setConfirmClear(true);
       return;
@@ -151,21 +118,9 @@ export default function ChatPage() {
     abortRef.current?.abort();
     setIsStreaming(false);
     setConfirmClear(false);
-
-    if (convId) {
-      try {
-        await fetch(`/api/openai/conversations/${convId}`, {
-          method: "DELETE",
-        });
-      } catch (e) {
-        console.error("Failed to delete conversation", e);
-      }
-    }
-
     setMessages([]);
-    setConvId(null);
-    localStorage.removeItem("ethexplore_web_conv_id");
-    await createConversation();
+    setError(null);
+    localStorage.removeItem("ethexplore_web_messages");
   };
 
   const stopStreaming = () => {
@@ -175,15 +130,16 @@ export default function ChatPage() {
 
   const sendMessage = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || !convId || isStreaming || isBooting) return;
+    if (!trimmed || isStreaming || isBooting) return;
 
     const userMsg: Message = {
       id: crypto.randomUUID(),
       role: "user",
       content: trimmed,
     };
+    const nextMessages = [...messages, userMsg];
 
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages(nextMessages);
     setInputValue("");
     setIsStreaming(true);
     setError(null);
@@ -199,67 +155,21 @@ export default function ChatPage() {
     abortRef.current = controller;
 
     try {
-      if (guideMode === "free") {
-        const fallbackText = await generateFreeMvpAnswer(trimmed, messages, controller.signal);
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantMsgId ? { ...m, content: fallbackText } : m,
-          ),
-        );
-        return;
-      }
+      const answer =
+        guideMode === "free"
+          ? await generateFreeMvpAnswer(trimmed, nextMessages, controller.signal)
+          : await generateHuggingFaceAnswer(nextMessages, controller.signal);
 
-      const res = await fetch(`/api/openai/conversations/${convId}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: trimmed }),
-        signal: controller.signal,
-      });
-
-      if (!res.ok || !res.body) {
-        throw new Error("The guide could not answer right now.");
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let assistantText = "";
-      let buffer = "";
-      let streamDone = false;
-
-      while (!streamDone) {
-        const { value, done } = await reader.read();
-        streamDone = done;
-        buffer += decoder.decode(value, { stream: !done });
-
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-
-        for (const line of lines) {
-          const event = parseStreamLine(line);
-          if (!event) continue;
-
-          if (event.done) {
-            streamDone = true;
-            break;
-          }
-
-          if (event.content) {
-            assistantText += event.content;
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantMsgId ? { ...m, content: assistantText } : m,
-              ),
-            );
-          }
-        }
-      }
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantMsgId ? { ...m, content: answer } : m)),
+      );
     } catch (e) {
       if ((e as DOMException).name === "AbortError") return;
-      console.warn("Primary guide API failed, switching to free MVP mode", e);
+      console.warn("Hugging Face guide failed, switching to free MVP mode", e);
       setGuideMode("free");
 
       try {
-        const fallbackText = await generateFreeMvpAnswer(trimmed, messages, controller.signal);
+        const fallbackText = await generateFreeMvpAnswer(trimmed, nextMessages, controller.signal);
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId ? { ...m, content: fallbackText } : m,
@@ -268,7 +178,7 @@ export default function ChatPage() {
       } catch (fallbackError) {
         if ((fallbackError as DOMException).name === "AbortError") return;
         console.error("Free MVP guide failed", fallbackError);
-        setError("The free MVP guide is busy right now. Please try again in a moment.");
+        setError("The guide is busy right now. Please try again in a moment.");
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId && !m.content
@@ -287,20 +197,7 @@ export default function ChatPage() {
     }
   };
 
-  const parseStreamLine = (line: string): StreamEvent | null => {
-    if (!line.startsWith("data: ")) return null;
-    const dataStr = line.replace("data: ", "").trim();
-    if (!dataStr) return null;
-
-    try {
-      return JSON.parse(dataStr);
-    } catch (err) {
-      console.error("Failed to parse stream chunk", line, err);
-      return null;
-    }
-  };
-
-  const canSend = Boolean(inputValue.trim() && convId && !isStreaming && !isBooting);
+  const canSend = Boolean(inputValue.trim() && !isStreaming && !isBooting);
 
   return (
     <div className="min-h-screen w-full bg-background text-foreground selection:bg-primary selection:text-primary-foreground">
@@ -370,7 +267,7 @@ export default function ChatPage() {
                   {TRUST_POINTS.map((point) => (
                     <span
                       key={point}
-                  className="rounded-md border border-white/18 bg-white/10 px-3 py-1.5 text-sm text-white/90 backdrop-blur-md"
+                      className="rounded-md border border-white/18 bg-white/10 px-3 py-1.5 text-sm text-white/90 backdrop-blur-md"
                     >
                       {point}
                     </span>
@@ -388,18 +285,7 @@ export default function ChatPage() {
                     </p>
                     <h3 className="mt-2 font-serif text-4xl font-bold">What do you want to explore?</h3>
                   </div>
-                  {isBooting && (
-                    <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-1.5 text-sm text-muted-foreground">
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Connecting
-                    </div>
-                  )}
-                  {!isBooting && guideMode === "free" && (
-                    <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-1.5 text-sm text-muted-foreground">
-                      <Sparkles className="h-4 w-4" />
-                      Free MVP mode
-                    </div>
-                  )}
+                  <ModeBadge isBooting={isBooting} guideMode={guideMode} />
                 </div>
 
                 {error && <ErrorNotice message={error} />}
@@ -409,7 +295,7 @@ export default function ChatPage() {
                     <button
                       key={suggestion.title}
                       onClick={() => sendMessage(suggestion.prompt)}
-                      disabled={isStreaming || isBooting || !convId}
+                      disabled={isStreaming || isBooting}
                       className="group rounded-lg border border-card-border bg-background/70 p-4 text-left transition duration-200 hover:-translate-y-0.5 hover:border-primary/45 hover:bg-accent hover:text-accent-foreground hover:shadow-md disabled:pointer-events-none disabled:opacity-55"
                     >
                       <span className="flex items-center gap-2 font-semibold">
@@ -429,7 +315,7 @@ export default function ChatPage() {
                 onChange={setInputValue}
                 onSubmit={() => sendMessage(inputValue)}
                 onStop={stopStreaming}
-                disabled={isBooting || !convId}
+                disabled={isBooting}
                 isStreaming={isStreaming}
                 canSend={canSend}
               />
@@ -441,11 +327,7 @@ export default function ChatPage() {
               <p className="text-sm font-semibold uppercase tracking-[0.18em] text-primary">Live Guide</p>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="font-serif text-3xl font-bold">Your Ethiopia conversation</h2>
-                {guideMode === "free" && (
-                  <span className="rounded-md bg-muted px-3 py-1.5 text-sm text-muted-foreground">
-                    Free MVP mode
-                  </span>
-                )}
+                <ModeBadge isBooting={false} guideMode={guideMode} />
               </div>
               {error && <ErrorNotice message={error} compact />}
             </div>
@@ -504,7 +386,7 @@ export default function ChatPage() {
                 onChange={setInputValue}
                 onSubmit={() => sendMessage(inputValue)}
                 onStop={stopStreaming}
-                disabled={isBooting || !convId}
+                disabled={isBooting}
                 isStreaming={isStreaming}
                 canSend={canSend}
               />
@@ -514,6 +396,29 @@ export default function ChatPage() {
       </main>
     </div>
   );
+}
+
+async function generateHuggingFaceAnswer(messages: Message[], signal: AbortSignal) {
+  const res = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messages: messages.map(({ role, content }) => ({ role, content })),
+    }),
+    signal,
+  });
+
+  if (!res.ok) {
+    throw new Error("Hugging Face guide request failed.");
+  }
+
+  const data = await res.json();
+  const text = String(data.content || "").trim();
+  if (!text) {
+    throw new Error("Hugging Face guide returned an empty answer.");
+  }
+
+  return text;
 }
 
 async function generateFreeMvpAnswer(
@@ -529,6 +434,7 @@ async function generateFreeMvpAnswer(
   const prompt = [
     "You are Eth Explore, a warm, practical Ethiopia travel and culture guide.",
     "Answer with specific, useful guidance for travelers. Be respectful of Ethiopian culture.",
+    "Prefer useful structure: summary, suggested plan, local tips, and things to verify.",
     "If the question depends on current prices, opening hours, safety, or dates, tell the user to verify before going.",
     "Keep answers concise but helpful.",
     recentContext ? `Recent conversation:\n${recentContext}` : "",
@@ -551,6 +457,30 @@ async function generateFreeMvpAnswer(
   }
 
   return text;
+}
+
+function ModeBadge({
+  isBooting,
+  guideMode,
+}: {
+  isBooting: boolean;
+  guideMode: GuideMode;
+}) {
+  if (isBooting) {
+    return (
+      <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-1.5 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        Connecting
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-1.5 text-sm text-muted-foreground">
+      <Sparkles className="h-4 w-4" />
+      {guideMode === "huggingface" ? "Hugging Face" : "Free MVP mode"}
+    </div>
+  );
 }
 
 function ErrorNotice({ message, compact = false }: { message: string; compact?: boolean }) {

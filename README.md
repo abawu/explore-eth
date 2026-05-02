@@ -9,6 +9,19 @@ npm install
 npm run dev
 ```
 
+## AI setup
+
+The app uses a private serverless API route at `api/chat.ts` to call Hugging Face. Add these environment variables in your hosting platform:
+
+```bash
+HF_TOKEN=your_hugging_face_token
+HF_MODEL=Qwen/Qwen2.5-7B-Instruct
+```
+
+`HF_MODEL` is optional. If it is not set, the app uses `Qwen/Qwen2.5-7B-Instruct`.
+
+If the Hugging Face route is unavailable or `HF_TOKEN` is missing, the frontend automatically falls back to a no-key MVP mode powered by Pollinations.
+
 ## Scripts
 
 - `npm run dev` starts the Vite dev server.
@@ -17,18 +30,28 @@ npm run dev
 
 ## API contract
 
-The frontend expects a backend that provides these endpoints:
+The frontend calls:
 
 ```text
-GET    /api/openai/conversations/:id
-POST   /api/openai/conversations
-DELETE /api/openai/conversations/:id
-POST   /api/openai/conversations/:id/messages
+POST /api/chat
 ```
 
-Message responses should stream server-sent lines in this format:
+Request body:
 
-```text
-data: {"content":"..."}
-data: {"done":true}
+```json
+{
+  "messages": [
+    { "role": "user", "content": "Plan one day in Addis Ababa" }
+  ]
+}
+```
+
+Response body:
+
+```json
+{
+  "provider": "huggingface",
+  "model": "Qwen/Qwen2.5-7B-Instruct",
+  "content": "..."
+}
 ```
