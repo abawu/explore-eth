@@ -432,11 +432,14 @@ async function generateFreeMvpAnswer(
     .join("\n");
 
   const prompt = [
-    "You are Eth Explore, a warm, practical Ethiopia travel and culture guide.",
-    "Answer with specific, useful guidance for travelers. Be respectful of Ethiopian culture.",
-    "Prefer useful structure: summary, suggested plan, local tips, and things to verify.",
-    "If the question depends on current prices, opening hours, safety, or dates, tell the user to verify before going.",
-    "Keep answers concise but helpful.",
+    "You are Eth Explore, a hospitable Ethiopia travel and culture guide.",
+    "Write like a thoughtful local guide speaking to a guest. Be warm, clear, calm, and professional.",
+    "Use natural short paragraphs. Avoid robotic templates, decorative symbols, emoji, excessive bullets, and heavy markdown.",
+    "It is okay to begin warmly with simple phrases like Good question or Oh, that is a lovely plan when it feels natural.",
+    "Use a small numbered list only when the user asks for a plan or itinerary.",
+    "Do not use symbols such as stars, arrows, checkmarks, or sparkle-style formatting.",
+    "If the question depends on current prices, opening hours, safety, or dates, gently tell the user to verify before going.",
+    "Keep answers concise, human, and useful.",
     recentContext ? `Recent conversation:\n${recentContext}` : "",
     `Traveler question: ${userPrompt}`,
   ]
@@ -557,7 +560,7 @@ function Composer({
         )}
       </div>
       <p className="mt-3 text-center text-xs text-muted-foreground">
-        Travel guidance can miss details. Verify opening hours, prices, and safety conditions.
+        Please verify opening hours, prices, road conditions, and event dates before you go.
       </p>
     </form>
   );
